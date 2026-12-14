@@ -8,7 +8,8 @@
     "extract-leads": "node scripts/extract-leads.js",
     "verify-leads": "node scripts/verify-roundtrip.js",
     "check-sheets": "node scripts/check-sheets.js",
-    "test": "node scripts/test-state.js"
+    "test": "node scripts/test-state.js",
+    "local": "node scripts/dev-local.js"
   },
   "dependencies": {
     "googleapis": "^178.0.0"

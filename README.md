@@ -11,13 +11,17 @@ porque tiene la misma información sensible que `data/leads.json`.
 ```
 index.html         Markup de la app
 css/styles.css      Estilos
+js/reglas.js        Reglas comerciales (etapas, seguimientos, prioridad, rubros,
+                    duplicados). Las usan el sitio y la API de agentes.
 js/storage.js       Sincronizacion con /api/state (notas, estados, plantillas)
 js/app.js           Lógica de la app
 data/leads.json      Datos reales de clientes (NO se versiona, ver abajo)
 data/leads.sample.json  Datos de muestra (sí se versiona, para demo/fallback)
 api/leads.js        Serverless: lista de prospectos (solo lectura)
 api/state.js        Serverless: estado de gestion compartido (lectura y escritura)
+api/agent.js        Serverless: API para los agentes de IA (ver docs/AI-OFFICE.md)
 api/_lib.js         Auth compartida + cliente de Sheets
+api/_leads.js       Lectura de prospectos (planilla o JSON local)
 assets/nexus-logo.png  Logo
 scripts/            Utilidades de datos (ver abajo)
 ```
@@ -28,7 +32,8 @@ scripts/            Utilidades de datos (ver abajo)
 npm run extract-leads   # crm-nexus.html -> data/leads.json + CSV para Sheets
 npm run verify-leads    # confirma que el CSV reconstruye los mismos datos
 npm run check-sheets    # prueba la conexión con Google Sheets y diagnostica
-npm test                # tests de /api/state contra una planilla falsa
+npm test                # tests de /api/state y /api/agent contra una planilla falsa
+npm run local           # sitio local en http://localhost:3000 con planilla en memoria
 ```
 
 ## Datos de clientes
@@ -113,7 +118,9 @@ En `Project Settings → Environment Variables` del proyecto en Vercel:
 | `GOOGLE_SHEET_ID` | El ID de la planilla (la parte de la URL entre `/d/` y `/edit`) |
 | `GOOGLE_SERVICE_ACCOUNT_EMAIL` | El `client_email` del JSON de la service account |
 | `GOOGLE_PRIVATE_KEY` | El `private_key` del JSON, tal cual (con los `\n`) |
-| `GOOGLE_SHEET_RANGE` | Opcional. Por defecto `'Hoja 1'!A2:K` |
+| `CRM_WEB_ORIGENES` | Opcional. Dominios de la web que pueden mandar leads (ver `docs/WEB-FORM.md`) |
+| `CRM_WEB_KEY` | Opcional. Clave para mandar leads servidor a servidor (cabecera `X-Web-Key`) |
+| `GOOGLE_SHEET_RANGE` | Opcional. Por defecto `'Hoja 1'!A2:M` (si lo tenés en `A2:K`, cambialo a `A2:M` para leer Rubro e Info) |
 
 Ojo con `GOOGLE_SHEET_RANGE`: es el **nombre de la variable**, no algo que
 se escribe en la planilla. Su **valor** es un rango en notación A1, con la
@@ -125,7 +132,7 @@ GOOGLE_SHEET_RANGE = Prospectos!A2:K
 ```
 
 Conviene ponerle a la pestaña un nombre **sin espacios**: en notación A1 un
-nombre con espacios va entre comillas simples (`'Hoja 1'!A2:K`) y sin ellas
+nombre con espacios va entre comillas simples (`'Hoja 1'!A2:M`) y sin ellas
 la API responde "Unable to parse range". El código corrige ese caso solo,
 pero es un problema menos.
 
@@ -171,8 +178,16 @@ otro seguir desde donde quedó.
 **Qué se comparte** (pestaña `Gestion`, se crea sola):
 
 ```
-ID | Estado | Notas | Escrito | Volver | Plantilla | Quien | Cuando
+ID | Estado | Notas | Escrito | Volver | Plantilla | Quien | Cuando | Asignado | Rubro | Onboarding | Motivo
 ```
+
+Las columnas `Asignado` a `Motivo` se agregaron después: si la planilla ya
+tenía la pestaña con 8 columnas, los encabezados nuevos se completan solos la
+primera vez que alguien abre el sitio. Los datos existentes no se tocan.
+
+La pestaña `Actividad` (también se crea sola) es el historial: cada cambio de
+etapa, asignación, motivo de pérdida y onboarding completo, con quién y
+cuándo. De ahí sale el tablero del equipo.
 
 Las plantillas de mensajes van en la pestaña `Config`, también compartidas.
 Los datos del prospecto (nombre, teléfono, CUIT, email) siguen siendo **solo
@@ -224,7 +239,60 @@ pestañas se creen solas, que editar un prospecto no toque las filas vecinas
 import masivo mezcle bien altas y updates, y que sin contraseña no se pueda
 leer ni escribir.
 
+## Cómo trabaja el equipo (reglas del manual de ventas)
+
+El sitio aplica solo las reglas del "Proceso de Venta Nexus":
+
+- **Nunca sin próximo paso.** Al pasar a Contactado, Respondió, Demo o "Lo
+  está pensando" se agenda el siguiente contacto (48-72 h). Los que quedan sin
+  fecha aparecen en "Sin próximo paso".
+- **Mi día.** Es la pantalla de inicio: atrasados, para hoy, sin próximo
+  paso y los 15 nuevos con más prioridad para arrancar. El orden "qué hago
+  primero" prioriza atrasados, etapas avanzadas y los que llegaron por la web.
+- **Embudo.** Tablero por etapas: arrastrar una tarjeta a otra columna le
+  cambia la etapa y aplica las mismas reglas.
+- **Ficha.** Al tocar un prospecto se abre un panel lateral con etapa,
+  próximo paso, responsable, rubro, notas, mensaje, referencias e historial.
+- **Leads calientes desde la web.** El formulario de la web de Nexus manda
+  los datos a `/api/web-lead`; el prospecto entra solo (pestaña **Web** de la
+  planilla) y queda primero en Mi día hasta que alguien lo contacta, con aviso
+  en vivo al equipo. Ver [docs/WEB-FORM.md](docs/WEB-FORM.md).
+- **Libres Friday.** Segmento propio (naranja) con los comercios de Paso de
+  los Libres anotados en la campaña: Lista = `Libres Friday`, Grupo = su
+  estado en la campaña (Aprobado / Pendiente / Rechazado). La ficha muestra
+  lo que cargaron (rubro, horario, redes, promo). En la planilla son dos
+  columnas opcionales al final: **L Rubro** y **M Info**.
+- **Links directos.** Cada vista tiene su dirección: `#hoy`, `#todos`,
+  `#embudo`, `#nucleo`, `#mios`, `#tablero`, `#guion`.
+- **Quien lo toca, lo lleva.** El primer vendedor que mueve un prospecto sin
+  responsable queda asignado. Se puede reasignar desde la ficha.
+- **Una cuenta, un vendedor.** Registros con el mismo CUIT real, teléfono,
+  email o nombre se marcan como "Misma cuenta", con quién la trabaja, para no
+  escribirle dos veces al mismo dueño. (El CUIT `99999999` es relleno y no
+  cuenta.)
+- **Perder también enseña.** "No interesa" pide un motivo; el tablero muestra
+  por qué se pierde.
+- **Onboarding en el acto.** Al pasar a Cliente aparece el checklist del
+  manual (catálogo mínimo, fotos, efecto espejo, venta de prueba,
+  seguimiento).
+- **Referencias reales.** La ficha lista los clientes de la misma ciudad o
+  provincia, para nombrarlos como prueba social. Si no hay, lo dice.
+- **Guion de venta** y **Tablero** (barra lateral): el guion de apertura y
+  objeciones, y el tablero del jefe de ventas (embudo, equipo, motivos,
+  rubros, provincias, avance sobre Clientes Núcleo).
+- **Clientes Núcleo.** Los registros con Lista = "Clientes" son la base de
+  clientes de Núcleo: se muestran como "Clientes Núcleo", con su propia
+  etiqueta y su filtro, separados de las listas de prospectos nuevos.
+- Las cuentas de prueba ("Test", "Prueba"...) no se muestran salvo que se
+  pidan.
+
 ## Desarrollo local
+
+Sin Google ni Vercel: `npm run local` levanta el sitio en
+http://localhost:3000 con una planilla falsa en memoria cargada con
+`data/leads.json` (o el sample). Lo que se edita se pierde al cerrarlo.
+
+Con Vercel (usa las variables reales):
 
 ```bash
 npm install -g vercel   # una sola vez

@@ -1,16 +1,18 @@
 /* Estado de gestión compartido por el equipo, guardado en Google Sheets.
 
-   GET  /api/state          -> { db, tpl, quienes }
+   GET  /api/state          -> { db, tpl, quienes, actividad }
    POST /api/state          -> guarda UNA cosa por vez:
-        { op:'lead', id, rec, quien }   una fila de la pestaña Gestion
-        { op:'tpl',  tpl, quien }       las plantillas de mensajes
+        { op:'lead', id, rec, quien, eventos? }  una fila de Gestion (+ historial)
+        { op:'bulk', db, quien }                 importar un respaldo
+        { op:'tpl',  tpl, quien }                las plantillas de mensajes
 
    Se escribe por fila a propósito: dos vendedores trabajando sobre leads
    distintos no se pisan. Sobre el MISMO lead, gana el último que guarda; por
    eso cada fila registra quién y cuándo. */
 const L = require('./_lib.js');
 
-// Columnas: ID, Estado, Notas, Escrito, Volver, Plantilla, Quien, Cuando
+// Columnas: ID, Estado, Notas, Escrito, Volver, Plantilla, Quien, Cuando,
+//           Asignado, Rubro, Onboarding, Motivo
 function filaARec(r) {
   return {
     e: r[1] || 'nuevo',
@@ -20,6 +22,10 @@ function filaARec(r) {
     tpl: r[5] || '',
     by: r[6] || '',
     at: r[7] || '',
+    a: r[8] || '',
+    r: r[9] || '',
+    ck: r[10] || '',
+    mo: r[11] || '',
   };
 }
 
@@ -33,30 +39,37 @@ function recAFila(id, rec, quien) {
     rec.tpl || '',
     quien || '',
     new Date().toISOString(),
+    String(rec.a || '').slice(0, 60),
+    String(rec.r || '').slice(0, 60),
+    String(rec.ck || '').replace(/[^01]/g, '').slice(0, 20),
+    String(rec.mo || '').slice(0, 120),
   ];
 }
 
-function leerBody(req) {
-  if (req.body && typeof req.body === 'object') return req.body;
-  if (typeof req.body === 'string') {
-    try { return JSON.parse(req.body); } catch (e) { return null; }
-  }
-  return new Promise(resolve => {
-    let raw = '';
-    req.on('data', c => { raw += c; });
-    req.on('end', () => { try { resolve(JSON.parse(raw)); } catch (e) { resolve(null); } });
-  });
-}
+// Cuántas filas del historial devolvemos al sitio: alcanza para el tablero
+// de los últimos 30 días de un equipo chico sin mandar la planilla entera.
+const MAX_ACTIVIDAD = 3000;
 
 async function cargar(sheets) {
   const gestion = L.quoteTab(L.TAB_GESTION);
   const config = L.quoteTab(L.TAB_CONFIG);
+  const actividad = L.quoteTab(L.TAB_ACTIVIDAD);
   const { data } = await sheets.spreadsheets.values.batchGet({
     spreadsheetId: L.SHEET_ID,
-    ranges: [gestion + '!A2:H', config + '!A2:D'],
+    ranges: [
+      gestion + '!A2:' + L.ULTIMA_COL_GESTION,
+      config + '!A2:D',
+      actividad + '!A2:E',
+      gestion + '!A1:' + L.ULTIMA_COL_GESTION + '1',
+    ],
   });
   const filasGestion = (data.valueRanges[0] || {}).values || [];
   const filasConfig = (data.valueRanges[1] || {}).values || [];
+  const filasActividad = (data.valueRanges[2] || {}).values || [];
+  const encabezados = ((data.valueRanges[3] || {}).values || [])[0];
+
+  // Planilla creada con la versión anterior (A-H): completamos I-L.
+  await L.completarEncabezados(sheets, L.TAB_GESTION, L.COLS_GESTION, encabezados);
 
   const db = {};
   const quienes = new Set();
@@ -72,7 +85,15 @@ async function cargar(sheets) {
       try { tpl = JSON.parse(r[1]); } catch (e) { /* config corrupta, la ignoramos */ }
     }
   }
-  return { db, tpl, quienes: [...quienes].sort() };
+  // Los asignados también son parte del equipo, aunque todavía no editaron.
+  Object.values(db).forEach(r => { if (r.a) quienes.add(r.a); });
+
+  const desde = filasActividad.length > MAX_ACTIVIDAD ? filasActividad.length - MAX_ACTIVIDAD : 0;
+  const act = filasActividad.slice(desde)
+    .filter(r => r[0] && r[1])
+    .map(r => ({ at: r[0], id: r[1], tipo: r[2] || '', det: r[3] || '', by: r[4] || '' }));
+
+  return { db, tpl, quienes: [...quienes].sort(), actividad: act };
 }
 
 /* Busca en qué fila está el ID y actualiza esa sola; si no está, la agrega.
@@ -125,6 +146,7 @@ module.exports = async (req, res) => {
     await L.asegurarTabs(sheets, [
       { title: L.TAB_GESTION, cols: L.COLS_GESTION },
       { title: L.TAB_CONFIG, cols: L.COLS_CONFIG },
+      { title: L.TAB_ACTIVIDAD, cols: L.COLS_ACTIVIDAD },
     ]);
 
     if (req.method === 'GET') {
@@ -133,7 +155,7 @@ module.exports = async (req, res) => {
     }
 
     if (req.method === 'POST') {
-      const body = await leerBody(req);
+      const body = await L.leerBody(req);
       if (!body || !body.op) {
         return res.status(400).json({ error: 'body', mensaje: 'Falta "op" en el cuerpo.' });
       }
@@ -144,6 +166,15 @@ module.exports = async (req, res) => {
         const r = await guardarFila(
           sheets, L.TAB_GESTION, String(body.id), recAFila(String(body.id), body.rec || {}, quien)
         );
+        // Historial: cambios de etapa, asignaciones. Si falla no perdemos el
+        // guardado del lead, que es lo importante.
+        if (Array.isArray(body.eventos) && body.eventos.length) {
+          try {
+            await L.registrarActividad(sheets, body.eventos.slice(0, 5).map(e => ({
+              id: body.id, tipo: e.tipo, detalle: e.detalle, quien,
+            })));
+          } catch (e) { console.error('No se pudo registrar actividad:', e.message); }
+        }
         return res.status(200).json({ ok: true, id: body.id, quien, at: new Date().toISOString(), fila: r.fila });
       }
 
@@ -216,3 +247,8 @@ module.exports = async (req, res) => {
     });
   }
 };
+
+module.exports.filaARec = filaARec;
+module.exports.recAFila = recAFila;
+module.exports.guardarFila = guardarFila;
+module.exports.cargar = cargar;

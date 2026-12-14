@@ -1,0 +1,6 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    { "name": "crm-local", "runtimeExecutable": "node", "runtimeArgs": ["scripts/dev-local.js"], "port": 3000 }
+  ]
+}

@@ -8,9 +8,22 @@ const SHEET_ID = process.env.GOOGLE_SHEET_ID;
 // Pestaña de prospectos (solo lectura) y pestañas de trabajo compartido.
 const TAB_GESTION = process.env.GOOGLE_SHEET_TAB_GESTION || 'Gestion';
 const TAB_CONFIG = process.env.GOOGLE_SHEET_TAB_CONFIG || 'Config';
+const TAB_ACTIVIDAD = process.env.GOOGLE_SHEET_TAB_ACTIVIDAD || 'Actividad';
+// Prospectos que entran solos desde la web (los escribe /api/web-lead).
+const TAB_WEB = process.env.GOOGLE_SHEET_TAB_WEB || 'Web';
+const COLS_LEADS = ['ID', 'Comercio', 'Contacto', 'CUIT', 'Direccion', 'Ciudad', 'Provincia', 'Lista',
+  'Grupo', 'Telefonos', 'Emails', 'Rubro', 'Info'];
 
-const COLS_GESTION = ['ID', 'Estado', 'Notas', 'Escrito', 'Volver', 'Plantilla', 'Quien', 'Cuando'];
+// Las columnas I-L se agregaron después: una planilla vieja con A-H sigue
+// funcionando y los encabezados nuevos se completan solos (ver
+// completarEncabezados).
+const COLS_GESTION = ['ID', 'Estado', 'Notas', 'Escrito', 'Volver', 'Plantilla', 'Quien', 'Cuando',
+  'Asignado', 'Rubro', 'Onboarding', 'Motivo'];
 const COLS_CONFIG = ['Clave', 'Valor', 'Quien', 'Cuando'];
+// Registro de lo que pasa (cambios de etapa, asignaciones, notas de agentes).
+// Solo se agrega al final: es el historial que mide al equipo.
+const COLS_ACTIVIDAD = ['Cuando', 'ID', 'Tipo', 'Detalle', 'Quien'];
+const ULTIMA_COL_GESTION = String.fromCharCode(64 + COLS_GESTION.length); // 'L'
 
 /* En notación A1 un nombre de hoja con espacios va entre comillas simples.
    Sin eso la API responde "Unable to parse range". */
@@ -98,7 +111,61 @@ async function asegurarTabs(sheets, tabs) {
   return existentes.concat(faltantes.map(t => t.title));
 }
 
+/* Una pestaña creada con menos columnas (la Gestion original tenía A-H)
+   recibe los encabezados que le faltan. No toca datos. */
+async function completarEncabezados(sheets, title, cols, actuales) {
+  const fila = actuales || [];
+  if (fila.length >= cols.length) return false;
+  await sheets.spreadsheets.values.update({
+    spreadsheetId: SHEET_ID,
+    range: quoteTab(title) + '!A1',
+    valueInputOption: 'RAW',
+    requestBody: { values: [cols] },
+  });
+  return true;
+}
+
+/* Agrega eventos al final de Actividad, en una sola llamada. */
+async function registrarActividad(sheets, eventos) {
+  const filas = (eventos || []).filter(e => e && e.id && e.tipo).map(e => [
+    e.cuando || new Date().toISOString(),
+    String(e.id),
+    String(e.tipo).slice(0, 40),
+    String(e.detalle || '').slice(0, 500),
+    String(e.quien || '').slice(0, 60),
+  ]);
+  if (!filas.length) return 0;
+  await sheets.spreadsheets.values.append({
+    spreadsheetId: SHEET_ID,
+    range: quoteTab(TAB_ACTIVIDAD) + '!A2',
+    valueInputOption: 'RAW',
+    insertDataOption: 'INSERT_ROWS',
+    requestBody: { values: filas },
+  });
+  return filas.length;
+}
+
+/* Cuerpo JSON de la petición, venga como venga (Vercel ya lo parsea; el
+   servidor local y los tests a veces no). */
+function leerBody(req) {
+  if (req.body && typeof req.body === 'object') return req.body;
+  const parsear = raw => {
+    try { return JSON.parse(raw); } catch (e) { /* no es JSON */ }
+    if (/^[^=&\s]+=/.test(raw)) return Object.fromEntries(new URLSearchParams(raw));
+    return null;
+  };
+  if (typeof req.body === 'string') return parsear(req.body);
+  return new Promise(resolve => {
+    let raw = '';
+    req.on('data', c => { raw += c; if (raw.length > 100000) req.destroy(); });
+    req.on('end', () => resolve(parsear(raw)));
+    req.on('error', () => resolve(null));
+  });
+}
+
 module.exports = {
-  SHEET_ID, TAB_GESTION, TAB_CONFIG, COLS_GESTION, COLS_CONFIG,
-  quoteTab, normalizeRange, autorizado, passwordConfigurada, getSheets, asegurarTabs,
+  SHEET_ID, TAB_GESTION, TAB_CONFIG, TAB_ACTIVIDAD, TAB_WEB, COLS_LEADS,
+  COLS_GESTION, COLS_CONFIG, COLS_ACTIVIDAD, ULTIMA_COL_GESTION,
+  quoteTab, normalizeRange, autorizado, passwordConfigurada, comparaSegura, getSheets,
+  asegurarTabs, completarEncabezados, registrarActividad, leerBody,
 };

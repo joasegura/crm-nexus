@@ -19,11 +19,13 @@
   function borra(k) { try { localStorage.removeItem(k); } catch (e) { /* ídem */ } }
 
   const pendientes = new Map();   // id -> rec por guardar
+  const eventosPend = new Map();  // id -> [eventos de historial] por mandar
   const timers = new Map();       // id -> timeout
   let enVuelo = 0;
 
   const sync = {
     quienes: [],
+    actividad: [],
 
     get pass() { return lee(K_PASS) || ''; },
     set pass(v) { v ? escribe(K_PASS, v) : borra(K_PASS); },
@@ -87,13 +89,17 @@
       const d = await res.json();
       if (!res.ok) throw new Error(d.mensaje || 'No se pudo leer el estado compartido.');
       this.quienes = d.quienes || [];
+      this.actividad = d.actividad || [];
       return d;
     },
 
     /* Guardado por lead, con espera. Si alguien sigue editando el mismo lead,
        se reemplaza lo pendiente en vez de encolar otra escritura. */
-    guardarLead(id, rec) {
+    guardarLead(id, rec, eventos) {
       pendientes.set(id, JSON.parse(JSON.stringify(rec)));
+      // Los eventos se acumulan (no se reemplazan): dos cambios de etapa
+      // seguidos son dos líneas del historial.
+      if (eventos && eventos.length) eventosPend.set(id, (eventosPend.get(id) || []).concat(eventos));
       clearTimeout(timers.get(id));
       timers.set(id, setTimeout(() => this.vaciar(id), ESPERA_MS));
       this.onEstado('pendiente');
@@ -102,14 +108,16 @@
     async vaciar(id) {
       const rec = pendientes.get(id);
       if (!rec) return;
+      const eventos = eventosPend.get(id) || [];
       pendientes.delete(id);
+      eventosPend.delete(id);
       timers.delete(id);
       enVuelo++;
       this.onEstado('guardando');
       try {
         const res = await this.pedir('/api/state', {
           method: 'POST',
-          body: JSON.stringify({ op: 'lead', id, rec, quien: this.quien }),
+          body: JSON.stringify({ op: 'lead', id, rec, eventos, quien: this.quien }),
         });
         const d = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(d.mensaje || 'Error al guardar.');
@@ -119,6 +127,7 @@
         enVuelo--;
         // Lo devolvemos a la cola para no perder el cambio.
         if (!pendientes.has(id)) pendientes.set(id, rec);
+        if (eventos.length) eventosPend.set(id, eventos.concat(eventosPend.get(id) || []));
         this.onEstado('error');
         this.onError(e.auth ? 'Se cerró la sesión. Recargá la página.' : ('No se pudo guardar: ' + e.message));
         throw e;

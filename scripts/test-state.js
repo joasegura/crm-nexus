@@ -7,7 +7,6 @@
 
    Uso: npm test */
 const path = require('path');
-const Module = require('module');
 
 let fallos = 0;
 let pruebas = 0;
@@ -21,92 +20,15 @@ function igual(a, b, msg) {
   ok(A === B, msg + (A === B ? '' : '\n         esperado: ' + B + '\n         obtenido: ' + A));
 }
 
-/* ---------- planilla falsa ---------- */
-function crearPlanilla(tabs) {
-  const hojas = JSON.parse(JSON.stringify(tabs));
-  const col = c => c.charCodeAt(0) - 65;
+const { crearPlanilla, cargarConPlanilla } = require('./_fake-sheet.js');
+function cargarHandler(planilla) { return cargarConPlanilla(planilla, 'state.js'); }
+function cargarAgente(planilla) { return cargarConPlanilla(planilla, 'agent.js'); }
 
-  function parseRange(range) {
-    const m = range.match(/^'?([^'!]+)'?!([A-Z])(\d+)?(?::([A-Z])(\d*))?$/);
-    if (!m) throw new Error('rango no soportado en el fake: ' + range);
-    return { tab: m[1], c1: col(m[2]), f1: m[3] ? +m[3] : 1, c2: m[4] ? col(m[4]) : null };
-  }
-  function leer(range) {
-    const r = parseRange(range);
-    const filas = hojas[r.tab] || [];
-    const out = [];
-    for (let i = r.f1 - 1; i < filas.length; i++) {
-      const fila = filas[i] || [];
-      out.push(r.c2 === null ? fila.slice(r.c1, r.c1 + 1) : fila.slice(r.c1, r.c2 + 1));
-    }
-    while (out.length && out[out.length - 1].every(v => v === '' || v == null)) out.pop();
-    return out;
-  }
-  function escribir(range, values) {
-    const r = parseRange(range);
-    if (!hojas[r.tab]) hojas[r.tab] = [];
-    values.forEach((fila, k) => {
-      const idx = r.f1 - 1 + k;
-      while (hojas[r.tab].length <= idx) hojas[r.tab].push([]);
-      hojas[r.tab][idx] = fila.slice();
-    });
-  }
-
-  const api = {
-    spreadsheets: {
-      get: async ({ fields }) => ({
-        data: {
-          properties: { title: 'Planilla de prueba' },
-          sheets: Object.keys(hojas).map(t => ({ properties: { title: t } })),
-        },
-      }),
-      batchUpdate: async ({ requestBody }) => {
-        for (const req of requestBody.requests || []) {
-          if (req.addSheet) hojas[req.addSheet.properties.title] = [];
-        }
-        return { data: {} };
-      },
-      values: {
-        get: async ({ range }) => ({ data: { values: leer(range) } }),
-        batchGet: async ({ ranges }) => ({ data: { valueRanges: ranges.map(r => ({ values: leer(r) })) } }),
-        update: async ({ range, requestBody }) => { escribir(range, requestBody.values); return { data: {} }; },
-        batchUpdate: async ({ requestBody }) => {
-          for (const d of requestBody.data) escribir(d.range, d.values);
-          return { data: {} };
-        },
-        append: async ({ range, requestBody }) => {
-          const r = parseRange(range);
-          if (!hojas[r.tab]) hojas[r.tab] = [];
-          for (const fila of requestBody.values) hojas[r.tab].push(fila.slice());
-          return { data: {} };
-        },
-      },
-    },
-  };
-  return { api, hojas };
-}
-
-/* ---------- carga state.js con googleapis mockeado ---------- */
-function cargarHandler(planilla) {
-  const real = Module._load;
-  Module._load = function (pedido, padre, esMain) {
-    if (pedido === 'googleapis') {
-      return { google: { sheets: () => planilla.api, auth: { JWT: function () {} } } };
-    }
-    return real.apply(this, arguments);
-  };
-  for (const k of Object.keys(require.cache)) {
-    if (k.includes('api') && (k.includes('state') || k.includes('_lib'))) delete require.cache[k];
-  }
-  const h = require(path.join(__dirname, '..', 'api', 'state.js'));
-  Module._load = real;
-  return h;
-}
-
-function llamar(handler, { method = 'GET', body = null, pass = null } = {}) {
+function llamar(handler, { method = 'GET', body = null, pass = null, agente = null, query = {} } = {}) {
   return new Promise(resolve => {
-    const req = { method, headers: {}, body };
+    const req = { method, headers: {}, body, query };
     if (pass !== null) req.headers['x-crm-auth'] = pass;
+    if (agente !== null) req.headers['x-agent-key'] = agente;
     const res = {
       _code: 0, _json: null, _headers: {},
       setHeader(k, v) { this._headers[k.toLowerCase()] = v; },
@@ -131,8 +53,9 @@ function llamar(handler, { method = 'GET', body = null, pass = null } = {}) {
     ok(r.code === 200, 'GET responde 200 con la planilla vacía');
     ok(!!p.hojas['Gestion'], 'creó la pestaña Gestion');
     ok(!!p.hojas['Config'], 'creó la pestaña Config');
-    igual(p.hojas['Gestion'][0], ['ID', 'Estado', 'Notas', 'Escrito', 'Volver', 'Plantilla', 'Quien', 'Cuando'],
-      'Gestion tiene los encabezados correctos');
+    igual(p.hojas['Gestion'][0], ['ID', 'Estado', 'Notas', 'Escrito', 'Volver', 'Plantilla', 'Quien', 'Cuando',
+      'Asignado', 'Rubro', 'Onboarding', 'Motivo'], 'Gestion tiene los encabezados correctos');
+    ok(!!p.hojas['Actividad'], 'creó la pestaña Actividad');
     igual(r.body.db, {}, 'db arranca vacío');
   }
 
@@ -219,6 +142,150 @@ function llamar(handler, { method = 'GET', body = null, pass = null } = {}) {
     ok((await llamar(h, { method: 'POST', body: {} })).code === 400, 'POST sin op -> 400');
     ok((await llamar(h, { method: 'POST', body: { op: 'inventada' } })).code === 400, 'op desconocida -> 400');
     ok((await llamar(h, { method: 'DELETE' })).code === 405, 'DELETE -> 405');
+  }
+
+
+  console.log('\n== Planilla vieja (A-H): se completan los encabezados nuevos ==');
+  {
+    const p = crearPlanilla({
+      'Hoja 1': [['ID']],
+      Gestion: [['ID', 'Estado', 'Notas', 'Escrito', 'Volver', 'Plantilla', 'Quien', 'Cuando'],
+        ['C001', 'cont', 'vieja', '2026-09-01', '', '', 'Ana', '']],
+      Config: [['Clave']],
+    });
+    const h = cargarHandler(p);
+    const r = await llamar(h);
+    ok(p.hojas['Gestion'][0].length === 12, 'agregó Asignado, Rubro, Onboarding y Motivo');
+    igual(p.hojas['Gestion'][1].slice(0, 3), ['C001', 'cont', 'vieja'], 'no tocó los datos');
+    ok(r.body.db.C001.a === '' && r.body.db.C001.e === 'cont', 'lee filas viejas sin columnas nuevas');
+  }
+
+  console.log('\n== Campos nuevos y historial ==');
+  {
+    const p = crearPlanilla({ 'Hoja 1': [['ID']] });
+    const h = cargarHandler(p);
+    await llamar(h);
+    await llamar(h, { method: 'POST', quien: 'x', body: { op: 'lead', id: 'C010', quien: 'Ana',
+      rec: { e: 'cliente', a: 'Ana', r: 'Heladería', ck: '10100', mo: '' },
+      eventos: [{ tipo: 'estado', detalle: 'Demo agendada → Cliente' }] } });
+    const r = await llamar(h);
+    const x = r.body.db.C010;
+    ok(x.a === 'Ana' && x.r === 'Heladería' && x.ck === '10100', 'guarda responsable, rubro y onboarding');
+    ok(r.body.actividad.length === 1 && r.body.actividad[0].det === 'Demo agendada → Cliente' && r.body.actividad[0].by === 'Ana',
+      'el cambio de etapa quedó en Actividad con su autor');
+    ok(r.body.quienes.includes('Ana'), 'Ana figura en el equipo');
+  }
+
+  console.log('\n== API de agentes ==');
+  {
+    const p = crearPlanilla({ 'Hoja 1': [
+      ['ID', 'Comercio', 'Contacto', 'CUIT', 'Direccion', 'Ciudad', 'Provincia', 'Lista', 'Grupo', 'Telefonos', 'Emails'],
+      ['C001', 'Heladería Sol', 'Ana', '', '', 'Corrientes', 'Corrientes', 'Clientes', '', '+5493790000001', ''],
+      ['C002', 'Pizzería Luna', 'Beto', '', '', 'Paso de los Libres', 'Corrientes', 'Web Nexus', '', '+5493790000002', ''],
+      ['C003', 'Prueba', '', '', '', '', '', 'Clientes', '', '', ''],
+    ] });
+    delete process.env.CRM_AGENT_KEY;
+    let h = cargarAgente(p);
+    ok((await llamar(h, { agente: 'x' })).code === 503, 'sin CRM_AGENT_KEY la API está apagada');
+    process.env.CRM_AGENT_KEY = 'clave-agente';
+    h = cargarAgente(p);
+    ok((await llamar(h, { agente: 'mala' })).code === 401, 'clave incorrecta -> 401');
+    const res = await llamar(h, { agente: 'clave-agente', query: { accion: 'resumen' } });
+    ok(res.code === 200 && res.body.total > 0, 'resumen responde con el total de prospectos');
+    const lista = await llamar(h, { agente: 'clave-agente', query: { accion: 'lista', limite: '2' } });
+    ok(lista.body.leads.length === 2 && 'prioridad' in lista.body.leads[0], 'lista trae prospectos con prioridad');
+    const nuc = await llamar(h, { agente: 'clave-agente', query: { accion: 'lista', nucleo: '1' } });
+    ok(nuc.body.total === 1 && nuc.body.leads[0].lista === 'Clientes Núcleo', 'filtro nucleo=1 trae solo Clientes Núcleo');
+    const id = lista.body.leads[0].id;
+    const up = await llamar(h, { method: 'POST', agente: 'clave-agente', body: {
+      op: 'actualizar', id, agente: 'Prospector', cambios: { estado: 'cont' }, nota: 'Le escribí por WhatsApp' } });
+    ok(up.code === 200 && up.body.lead.estado === 'cont', 'el agente cambia la etapa');
+    ok(/^\d{4}-\d{2}-\d{2}$/.test(up.body.lead.volver), 'y se agenda el seguimiento solo');
+    const g = p.hojas['Gestion'].find(f => f[0] === id);
+    ok(g && g[6] === 'IA · Prospector', 'queda firmado como IA en la planilla');
+    ok(/Le escribí por WhatsApp/.test(g[2]), 'la nota se agrega a las notas');
+    ok(p.hojas['Actividad'].length === 3, 'registró etapa y nota en Actividad');
+    const mal = await llamar(h, { method: 'POST', agente: 'clave-agente', body: { op: 'actualizar', id, cambios: { estado: 'ganado' } } });
+    ok(mal.code === 400, 'estado inválido -> 400');
+    const no = await llamar(h, { method: 'POST', agente: 'clave-agente', body: { op: 'actualizar', id: 'NOEXISTE' } });
+    ok(no.code === 404, 'prospecto inexistente -> 404');
+    delete process.env.CRM_AGENT_KEY;
+  }
+
+  console.log('\n== Reglas comerciales ==');
+  {
+    const R = require('../js/reglas.js');
+    const h = '2026-12-13';
+    ok(R.agenda({ e: 'cont', f: '2026-12-10' }, h) === 'atrasado', 'fecha pasada -> atrasado');
+    ok(R.agenda({ e: 'resp', f: '' }, h) === 'sin-fecha', 'activo sin fecha -> sin próximo paso');
+    ok(R.agenda({ e: 'desc', f: '2026-12-10' }, h) === '', 'descartado no cuenta como atrasado');
+    ok(R.agenda({ e: 'cliente', ck: '11111' }, h) === '', 'cliente con onboarding completo no pide fecha');
+    ok(R.agenda({ e: 'cliente', ck: '11000' }, h) === 'sin-fecha', 'cliente con onboarding a medias sí');
+    const l = { i: 'A', c: 'X', t: [['1', '+1', 1]], m: [], l: 'Clientes' };
+    ok(R.prioridad(l, { e: 'cont', f: '2026-12-01' }, h) > R.prioridad(l, { e: 'prop', f: '2026-12-20' }, h), 'un atrasado va antes que uno agendado');
+    const c = R.cuentas([
+      { i: '1', c: 'Uno', q: '99999999', t: [], m: [] },
+      { i: '2', c: 'Dos', q: '99999999', t: [], m: [] },
+      { i: '3', c: 'Tres Sucursal', q: '30-71419776-9', t: [], m: [] },
+      { i: '4', c: 'Tres Centro', q: '30-71419776-9', t: [], m: [] },
+    ]);
+    ok(c['1'].length === 1, 'el CUIT de relleno 99999999 no junta cuentas');
+    ok(c['3'].length === 2, 'mismo CUIT real -> misma cuenta');
+    ok(R.rubroSugerido('Heladería Los Amores') === 'Heladería', 'sugiere rubro por el nombre');
+    ok(R.esNucleo({ l: 'Clientes' }) && R.nombreLista({ l: 'Clientes' }) === 'Clientes Núcleo', 'la lista Clientes se muestra como Clientes Núcleo');
+    ok(R.esNucleo({ l: 'Clientes Nucleo' }), 'también si la planilla ya dice Clientes Núcleo');
+    ok(!R.esNucleo({ l: 'Web Nexus' }) && R.nombreLista({ l: 'Web Nexus' }) === 'Web Nexus', 'las otras listas no cambian');
+    ok(R.esLibres({ l: 'Libres Friday' }) && !R.esNucleo({ l: 'Libres Friday' }), 'Libres Friday es su propio segmento');
+    const n = R.cuentas([
+      { i: 'a', c: 'Entre Amigos', p: 'Bs. As.', t: [], m: [] },
+      { i: 'b', c: 'Entre Amigos', p: 'Corrientes', t: [], m: [] },
+      { i: 'c', c: 'Entre Amigos', p: 'Corrientes', t: [], m: [] },
+    ]);
+    ok(n['a'].length === 1 && n['b'].length === 2, 'mismo nombre solo une dentro de la misma provincia');
+    ok(R.rubroDe({ c: 'Zeta', r: 'Indumentaria' }, {}) === 'Indumentaria', 'usa el rubro que vino en la lista');
+    ok(R.rubroDe({ c: 'Zeta', r: 'Indumentaria' }, { r: 'Otro' }) === 'Otro', 'el rubro del vendedor manda');
+  }
+
+  console.log('\n== Entrada desde la web ==');
+  {
+    const R = require('../js/reglas.js');
+    ok(R.normalizarTelefono('0379 15 422-2222')[0] === '5493794222222' && R.normalizarTelefono('3772 15 459401')[0] === '5493772459401'
+      && R.normalizarTelefono('+54 9 11 6511-7730')[0] === '5491165117730', 'normaliza teléfonos con 0, 15 y +54 9');
+    const p = crearPlanilla({ 'Hoja 1': [
+      ['ID', 'Comercio', 'Contacto', 'CUIT', 'Direccion', 'Ciudad', 'Provincia', 'Lista', 'Grupo', 'Telefonos', 'Emails'],
+      ['C001', 'Heladería Sol', 'Ana', '', '', 'Corrientes', 'Corrientes', 'Clientes', '', '+5493794111111', ''],
+    ], Gestion: [
+      ['ID', 'Estado', 'Notas', 'Escrito', 'Volver', 'Plantilla', 'Quien', 'Cuando', 'Asignado', 'Rubro', 'Onboarding', 'Motivo'],
+      ['C001', 'cont', '', '', '', '', 'Sofía', '', 'Sofía', '', '', ''],
+    ] });
+    const web = (body, headers) => new Promise(resolve => {
+      const h = cargarConPlanilla(p, 'web-lead.js');
+      const res = { _code: 0, setHeader() {}, status(c) { this._code = c; return this; }, end() { resolve({ code: this.statusCode }); },
+        json(d) { resolve({ code: this._code, body: d }); return this; } };
+      h({ method: 'POST', headers: headers || {}, body, socket: {} }, res);
+    });
+    delete process.env.CRM_WEB_KEY; delete process.env.CRM_WEB_ORIGENES;
+    ok((await web({ comercio: 'X', telefono: '3794000000' })).code === 503, 'sin configurar, la entrada web está apagada');
+    process.env.CRM_WEB_ORIGENES = 'https://nexus.com.ar';
+    process.env.CRM_WEB_KEY = 'clave-web';
+    ok((await web({ comercio: 'X', telefono: '3794000000' }, { origin: 'https://otro.com' })).code === 403, 'otro dominio -> 403');
+    ok((await web({ comercio: 'X' }, { origin: 'https://nexus.com.ar' })).code === 400, 'sin teléfono ni email -> 400');
+    const trampa = await web({ comercio: 'Robot', telefono: '3794000000', sitio_web: 'spam' }, { origin: 'https://nexus.com.ar' });
+    ok(trampa.code === 201 && !(p.hojas.Web || []).some(f => f[1] === 'Robot'), 'el campo trampa descarta robots sin avisarles');
+    const a = await web({ comercio: 'Café Norte', nombre: 'Lucía', telefono: '0379 15 422-2222', mensaje: 'Quiero info' }, { origin: 'https://nexus.com.ar' });
+    const fila = p.hojas.Web.find(f => f[0] === a.body.id);
+    ok(a.code === 201 && fila && fila[7] === 'Web Nexus' && fila[9] === '+5493794222222', 'crea el lead en la pestaña Web con el WhatsApp normalizado');
+    ok(p.hojas.Actividad.some(e => e[1] === a.body.id && e[2] === 'web'), 'queda en el historial como entrada web');
+    const b = await web({ comercio: 'Café Norte', telefono: '3794222222', mensaje: 'Sigo esperando' }, { 'x-web-key': 'clave-web' });
+    ok(b.body.repetido && b.body.id === a.body.id && p.hojas.Web.filter(f => f[1] === 'Café Norte').length === 1, 'si vuelve a escribir no se duplica');
+    const c = await web({ comercio: 'Heladería Sol Centro', telefono: '+54 9 379 411-1111' }, { 'x-web-key': 'clave-web' });
+    ok(c.body.asignado === 'Sofía' && p.hojas.Gestion.some(f => f[0] === c.body.id && f[8] === 'Sofía'), 'si la cuenta ya la lleva alguien, se le asigna a esa persona');
+    const leads = await llamar(cargarConPlanilla(p, 'leads.js'));
+    const lw = (leads.body.leads || leads.body).find(l => l.i === a.body.id);
+    ok(lw && R.esCaliente(lw, { e: 'nuevo' }), 'el sitio lo lee como lead caliente');
+    ok(R.prioridad(lw, { e: 'nuevo' }) > R.prioridad({ l: 'Clientes', t: [] }, { e: 'prop', f: '2020-01-01' }), 'un caliente va antes que el atrasado más viejo');
+    ok(!R.esCaliente(lw, { e: 'cont' }), 'deja de ser caliente cuando alguien lo contacta');
+    delete process.env.CRM_WEB_KEY; delete process.env.CRM_WEB_ORIGENES;
   }
 
   console.log('\n' + (fallos ? fallos + ' de ' + pruebas + ' FALLARON' : 'Las ' + pruebas + ' pruebas pasaron'));
