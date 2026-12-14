@@ -44,14 +44,22 @@
 </svg>
 
 <div class="gate" id="gate" hidden>
-  <div class="gate-box">
+  <form class="gate-box" id="gate-form" autocomplete="on" novalidate>
     <img src="assets/nexus-logo.png" alt="Nexus">
-    <h2>CRM Nexus</h2>
-    <p>Ingresá la contraseña del equipo de ventas.</p>
-    <input type="password" id="gate-pass" placeholder="Contraseña" autocomplete="current-password">
-    <div class="gate-msg" id="gate-msg"></div>
-    <button class="btn primary block" id="gate-btn">Entrar</button>
-  </div>
+    <h2 id="gate-h">CRM Nexus</h2>
+    <p id="gate-p">Entrá con tu usuario y contraseña.</p>
+    <div class="gate-flds">
+      <input id="gate-claveq" type="password" placeholder="Contraseña actual del equipo" autocomplete="off" data-modo="setup">
+      <input id="gate-nombre" placeholder="Tu nombre y apellido" autocomplete="name" maxlength="60" data-modo="setup">
+      <input id="gate-user" placeholder="Usuario" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="60" data-modo="login setup">
+      <input id="gate-actual" type="password" placeholder="Contraseña temporal" autocomplete="current-password" data-modo="cambiar">
+      <input id="gate-pass" type="password" placeholder="Contraseña" autocomplete="current-password" data-modo="login setup cambiar">
+      <input id="gate-pass2" type="password" placeholder="Repetí la contraseña" autocomplete="new-password" data-modo="setup cambiar">
+    </div>
+    <div class="gate-msg" id="gate-msg" role="alert"></div>
+    <button class="btn primary block" id="gate-btn" type="submit">Entrar</button>
+    <button class="link gate-alt" id="gate-salir" type="button" hidden>Salir</button>
+  </form>
 </div>
 
 <div class="app">
@@ -80,15 +88,16 @@
       <div class="nav-h">Equipo</div>
       <button class="nav-i" data-view="tablero"><svg class="i"><use href="#i-chart"/></svg><span>Tablero</span></button>
       <button class="nav-i" data-view="guion"><svg class="i"><use href="#i-book"/></svg><span>Guion de venta</span></button>
+      <button class="nav-i solo-admin" data-view="equipo" hidden><svg class="i"><use href="#i-user"/></svg><span>Usuarios</span></button>
       <button class="nav-i" id="btn-msg"><svg class="i"><use href="#i-msg"/></svg><span>Mensajes</span></button>
     </nav>
 
     <div class="side-foot">
-      <button class="me" id="quien-btn" title="Cambiar mi nombre">
+      <button class="me" id="quien-btn" title="Mi cuenta">
         <span class="av" id="quien-av">?</span>
-        <span class="me-t"><b id="quien">Sin nombre</b><small>Cambiar nombre</small></span>
+        <span class="me-t"><b id="quien">…</b><small id="quien-rol">Mi cuenta</small></span>
       </button>
-      <div class="side-tools">
+      <div class="side-tools solo-admin" hidden>
         <button class="link" id="btn-exp"><svg class="i"><use href="#i-down"/></svg>Exportar</button>
         <button class="link" id="btn-imp"><svg class="i"><use href="#i-up"/></svg>Importar</button>
         <input type="file" id="file" accept=".json" hidden>
@@ -143,6 +152,8 @@
 
       <section id="v-tablero" hidden><div id="tablero"></div></section>
 
+      <section id="v-equipo" hidden><div id="equipo-box"></div></section>
+
       <section id="v-guion" hidden>
         <div class="guion">
           <div class="card">
@@ -192,13 +203,42 @@
   </div>
 </div>
 
-<div class="modal" id="modal-quien">
+<div class="modal" id="modal-cuenta">
   <div class="sheet narrow">
-    <div class="sheet-head"><h2>¿Quién sos?</h2><button class="icon-btn" data-cerrar="modal-quien" aria-label="Cerrar"><svg class="i"><use href="#i-x"/></svg></button></div>
-    <p class="help">Tu nombre firma cada cambio que hacés (el equipo ve "Ana · hace 10 min") y se usa en los mensajes: "Soy Ana, de ATOM".</p>
-    <label class="fld"><span>Tu nombre</span><input id="quien-in" maxlength="60" placeholder="Nombre y apellido" autocomplete="name"></label>
-    <div id="quien-eq"></div>
-    <div class="foot"><button class="btn primary" id="quien-ok">Guardar</button></div>
+    <div class="sheet-head"><h2 id="cta-nombre">Mi cuenta</h2><button class="icon-btn" data-cerrar="modal-cuenta" aria-label="Cerrar"><svg class="i"><use href="#i-x"/></svg></button></div>
+    <p class="help" id="cta-info"></p>
+    <div class="sec-h" style="margin:4px 0 10px">Cambiar contraseña</div>
+    <form id="cta-form" class="cta-form" novalidate>
+      <input type="text" autocomplete="username" id="cta-user" hidden>
+      <label class="fld"><span>Contraseña actual</span><input id="cta-actual" type="password" autocomplete="current-password"></label>
+      <label class="fld"><span>Nueva (mínimo 8 caracteres)</span><input id="cta-nueva" type="password" autocomplete="new-password"></label>
+      <label class="fld"><span>Repetí la nueva</span><input id="cta-nueva2" type="password" autocomplete="new-password"></label>
+      <div class="gate-msg" id="cta-msg" role="alert"></div>
+      <div class="foot"><button class="btn" type="button" id="cta-salir">Cerrar sesión</button><button class="btn primary" type="submit">Guardar contraseña</button></div>
+    </form>
+  </div>
+</div>
+
+<div class="modal" id="modal-usuario">
+  <div class="sheet narrow">
+    <div class="sheet-head"><h2>Nuevo usuario</h2><button class="icon-btn" data-cerrar="modal-usuario" aria-label="Cerrar"><svg class="i"><use href="#i-x"/></svg></button></div>
+    <form id="nu-form" class="cta-form" novalidate>
+      <label class="fld"><span>Nombre y apellido (firma los cambios y los mensajes)</span><input id="nu-nombre" maxlength="60" autocomplete="off"></label>
+      <label class="fld"><span>Usuario para entrar</span><input id="nu-user" maxlength="60" autocapitalize="none" spellcheck="false" autocomplete="off" placeholder="ej: ana.gomez"></label>
+      <label class="fld"><span>Rol</span><select id="nu-rol"><option value="vendedor">Vendedor: trabaja los prospectos</option><option value="admin">Administrador: además maneja usuarios, exporta e importa</option></select></label>
+      <div class="gate-msg" id="nu-msg" role="alert"></div>
+      <div class="foot"><button class="btn primary" type="submit">Crear usuario</button></div>
+    </form>
+  </div>
+</div>
+
+<div class="modal" id="modal-clave">
+  <div class="sheet narrow">
+    <div class="sheet-head"><h2 id="mc-h">Contraseña temporal</h2><button class="icon-btn" data-cerrar="modal-clave" aria-label="Cerrar"><svg class="i"><use href="#i-x"/></svg></button></div>
+    <p class="help" id="mc-p"></p>
+    <div class="clave-temp"><code id="mc-clave"></code><button class="btn" id="mc-copiar" type="button">Copiar</button></div>
+    <p class="help">Se muestra <b>una sola vez</b>. Pasásela por un canal privado; al entrar, el sistema le pide que la cambie por una propia.</p>
+    <div class="foot"><button class="btn primary" data-cerrar="modal-clave">Listo</button></div>
   </div>
 </div>
 

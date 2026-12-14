@@ -18,6 +18,8 @@ process.env.GOOGLE_SHEET_ID = 'planilla-local';
 process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL = 'local@local.iam.gserviceaccount.com';
 process.env.GOOGLE_PRIVATE_KEY = 'local';
 process.env.GOOGLE_SHEET_RANGE = 'Prospectos!A2:M';
+// La primera vez pide crear el administrador con esta "contraseña del equipo".
+process.env.CRM_PASSWORD = process.env.CRM_PASSWORD || 'local';
 // Para probar el formulario web en local: clave fija y el propio sitio como origen.
 process.env.CRM_WEB_KEY = process.env.CRM_WEB_KEY || 'local-web';
 process.env.CRM_WEB_ORIGENES = process.env.CRM_WEB_ORIGENES || 'http://localhost:' + (+process.env.PORT || 3000);
@@ -35,6 +37,8 @@ const api = {
   '/api/state': cargarConPlanilla(planilla, 'state.js'),
   '/api/agent': cargarConPlanilla(planilla, 'agent.js'),
   '/api/web-lead': cargarConPlanilla(planilla, 'web-lead.js'),
+  '/api/auth': cargarConPlanilla(planilla, 'auth.js'),
+  '/api/usuarios': cargarConPlanilla(planilla, 'usuarios.js'),
 };
 
 const TIPOS = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',

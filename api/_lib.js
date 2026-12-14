@@ -56,15 +56,6 @@ function comparaSegura(a, b) {
   return crypto.timingSafeEqual(ha, hb);
 }
 
-/* Devuelve true si la petición puede seguir. Si no, ya respondió 401. */
-function autorizado(req, res) {
-  if (!passwordConfigurada()) return true;
-  const enviada = req.headers['x-crm-auth'] || '';
-  if (enviada && comparaSegura(enviada, process.env.CRM_PASSWORD)) return true;
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.status(401).json({ error: 'auth', mensaje: 'Contraseña incorrecta o faltante.' });
-  return false;
-}
 
 function getSheets({ write } = {}) {
   /* Ojo: la forma posicional new JWT(email, null, key, scopes) no funciona en
@@ -166,6 +157,6 @@ function leerBody(req) {
 module.exports = {
   SHEET_ID, TAB_GESTION, TAB_CONFIG, TAB_ACTIVIDAD, TAB_WEB, COLS_LEADS,
   COLS_GESTION, COLS_CONFIG, COLS_ACTIVIDAD, ULTIMA_COL_GESTION,
-  quoteTab, normalizeRange, autorizado, passwordConfigurada, comparaSegura, getSheets,
+  quoteTab, normalizeRange, passwordConfigurada, comparaSegura, getSheets,
   asegurarTabs, completarEncabezados, registrarActividad, leerBody,
 };

@@ -205,15 +205,26 @@ Además de lo de arriba, el estado compartido necesita dos cosas:
 1. **La service account tiene que ser Editor**, no Lector. En la planilla:
    `Compartir` → el `client_email` → cambiar de Lector a **Editor**. Sin esto
    el sitio muestra "La service account necesita permiso de Editor".
-2. **Una contraseña de equipo**, en Vercel:
+2. **Usuarios individuales.** Cada persona entra con su usuario y contraseña;
+   no hay una clave compartida. Los usuarios viven en la pestaña `Usuarios`
+   de la planilla (se crea sola), con la contraseña guardada como hash scrypt:
+   abrir la planilla no revela ninguna.
 
-   | Variable | Valor |
-   |---|---|
-   | `CRM_PASSWORD` | La clave que compartís con el equipo de ventas |
-
-   Sin `CRM_PASSWORD` el sitio queda **abierto**: cualquiera con el link ve
-   los datos de tus clientes y puede editarlos. La app no muestra login en ese
-   caso, para no dejar al equipo frente a una pantalla que no puede pasar.
+   - **Primer ingreso:** mientras no hay usuarios, el sitio pide crear el primer
+     administrador. Para eso hay que ingresar la contraseña vieja del equipo
+     (`CRM_PASSWORD` en Vercel): prueba que quien lo hace ya tenía acceso.
+     Hacelo apenas se publique. Después de eso, `CRM_PASSWORD` ya no abre nada.
+   - **Altas y bajas:** un administrador entra a *Usuarios*, crea a cada vendedor
+     y recibe una contraseña temporal (se muestra una sola vez). Al entrar, el
+     sistema obliga a cambiarla. *Desactivar* o *Resetear contraseña* le corta
+     la sesión en todos sus dispositivos en menos de un minuto.
+   - **Roles:** *vendedor* trabaja los prospectos; *administrador* además maneja
+     usuarios, exporta, importa y cambia los mensajes del equipo.
+   - **Sesión:** cookie firmada HttpOnly/Secure/SameSite=Strict, vence a los 7
+     días. Cada cambio se firma con el nombre del usuario de la sesión.
+   - **Fuerza bruta:** 6 intentos fallidos bloquean ese usuario 15 minutos
+     (20 por conexión). Opcional: `CRM_SESION_SECRETO` para firmar las sesiones
+     con una clave propia (si no está, se deriva de la clave privada de Google).
 
 ### Cómo se resuelven los choques
 
@@ -236,8 +247,9 @@ npm test
 Corre `/api/state` contra una planilla falsa en memoria: verifica que las
 pestañas se creen solas, que editar un prospecto no toque las filas vecinas
 (un error de índice ahí escribiría el estado de uno sobre otro), que el
-import masivo mezcle bien altas y updates, y que sin contraseña no se pueda
-leer ni escribir.
+import masivo mezcle bien altas y updates, y todo el acceso: sin sesión no se
+lee ni se escribe, cookies adulteradas o vencidas, usuarios desactivados,
+contraseñas temporales, roles, bloqueo por intentos fallidos.
 
 ## Cómo trabaja el equipo (reglas del manual de ventas)
 

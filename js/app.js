@@ -251,6 +251,7 @@ const VISTAS = {
   embudo:  {t:'Embudo', sub:'Arrastrá una tarjeta para cambiarla de etapa'},
   tablero: {t:'Tablero comercial', sub:'Cómo viene el equipo · se actualiza con cada cambio'},
   guion:   {t:'Guion de venta', sub:'Del manual "Proceso de Venta Nexus"'},
+  equipo:  {t:'Usuarios', sub:'Quién puede entrar al CRM · solo administradores', admin:true},
 };
 const DE_LISTA = ['hoy','todos','nucleo','libres','mios','sinasig','web','dup','sintel','prueba'];
 let vista = 'hoy';
@@ -345,12 +346,14 @@ function render(reordenar){
   document.getElementById('v-board').hidden = vista!=='embudo';
   document.getElementById('v-tablero').hidden = vista!=='tablero';
   document.getElementById('v-guion').hidden = vista!=='guion';
+  document.getElementById('v-equipo').hidden = vista!=='equipo';
   const conFiltros = esLista || vista==='embudo';
   document.getElementById('head-tools').hidden = !conFiltros;
   if(!conFiltros){ document.getElementById('filterbar').hidden = true; document.getElementById('btn-filtros').classList.remove('on'); }
   if(esLista) renderLista();
   if(vista==='embudo') renderEmbudo();
   if(vista==='tablero') tablero();
+  if(vista==='equipo') pintarUsuarios();
   renderFicha();
 }
 
@@ -758,7 +761,7 @@ function cerrarMenu(){
   document.getElementById('scrim-side').classList.remove('show');
 }
 function irA(v, est){
-  if(!VISTAS[v]) v = 'hoy';
+  if(!VISTAS[v] || (VISTAS[v].admin && !window.sync.esAdmin)) v = 'hoy';
   vista = v; filtro.kpi = ''; filtro.est = est || ''; visibles = 60;
   cerrarMenu();
   try{ history.replaceState(null, '', '#'+v); }catch(e){}
@@ -958,6 +961,7 @@ document.getElementById('tpl-tabs').addEventListener('click', e=>{
   tplActiva = b.dataset.tab; pintaTpl();
 });
 document.getElementById('tpl-save').onclick = ()=>{
+  if(!window.sync.esAdmin) return toast('Solo un administrador puede cambiar los mensajes del equipo');
   TPL[tplActiva].txt = document.getElementById('tpl-text').value;
   window.sync.guardarTpl(TPL); modal.classList.remove('open'); render(); toast('Mensaje guardado para todo el equipo');
 };
@@ -967,6 +971,7 @@ document.getElementById('tpl-reset').onclick = ()=>{
 
 /* ---------- exportar / importar ---------- */
 document.getElementById('btn-exp').onclick = ()=>{
+  if(!window.sync.esAdmin) return;
   const filas = [['ID','Comercio','Contacto','Ciudad','Provincia','Rubro','Telefonos','Emails','Lista','Etapa','Responsable','Primer contacto','Proximo contacto','Agenda','Motivo','Notas']];
   LEADS.forEach(l=>{
     const r = rec(l.i);
@@ -1004,35 +1009,131 @@ document.getElementById('file').onchange = e=>{
   e.target.value = '';
 };
 
-/* ---------- identidad y sesión ---------- */
+/* ---------- identidad y sesión ----------
+   La identidad sale de la sesión del servidor: cada persona entra con su
+   usuario y su nombre firma los cambios. No se puede "elegir" otro nombre. */
 function pintarQuien(){
-  document.getElementById('quien').textContent = yo() || 'Sin nombre';
+  const ses = window.sync.sesion || {};
+  document.getElementById('quien').textContent = yo() || '…';
+  document.getElementById('quien-rol').textContent = ses.rol==='admin' ? 'Administrador' : 'Vendedor';
   document.getElementById('quien-av').textContent = yo() ? iniciales(yo()) : '?';
+  document.querySelectorAll('.solo-admin').forEach(el=>{ el.hidden = !window.sync.esAdmin; });
+  const ts = document.getElementById('tpl-save');
+  if(ts){ ts.disabled = !window.sync.esAdmin; ts.title = window.sync.esAdmin ? '' : 'Solo un administrador puede cambiar los mensajes del equipo'; }
 }
-/* "¿Quién sos?": el nombre se guarda en este navegador, firma cada cambio y
-   se usa en los mensajes ("Soy Ana, de ATOM"). */
-function pedirNombre(){
-  const m = document.getElementById('modal-quien');
-  const eq = equipo().filter(n=>n!==yo());
-  document.getElementById('quien-eq').innerHTML = eq.length
-    ? '<div class="sec-h" style="margin:14px 0 8px">O elegí del equipo</div><div class="quick" style="margin:0">' + eq.map(n=>`<button class="chipb" data-soy="${esc(n)}">${esc(n)}</button>`).join('') + '</div>'
-    : '';
-  const i = document.getElementById('quien-in');
-  i.value = yo();
-  m.classList.add('open');
-  setTimeout(()=>i.focus(), 30);
+
+function abrirCuenta(){
+  const ses = window.sync.sesion || {};
+  document.getElementById('cta-nombre').textContent = ses.nombre || 'Mi cuenta';
+  document.getElementById('cta-info').textContent = 'Usuario: ' + (ses.usuario||'') + ' · ' + (ses.rol==='admin' ? 'Administrador' : 'Vendedor') + '. Tu nombre firma cada cambio y se usa en los mensajes ("Soy ' + (ses.nombre||'').split(' ')[0] + ', de ATOM"). Para cambiarlo, pedíselo a un administrador.';
+  document.getElementById('cta-user').value = ses.usuario || '';
+  ['cta-actual','cta-nueva','cta-nueva2'].forEach(id=>document.getElementById(id).value='');
+  document.getElementById('cta-msg').textContent = '';
+  document.getElementById('modal-cuenta').classList.add('open');
 }
-function guardarNombre(n){
-  const limpio = String(n||'').trim().slice(0,60);
-  if(!limpio) return toast('Necesitás un nombre para que el equipo sepa quién editó');
-  window.sync.quien = limpio;
-  document.getElementById('modal-quien').classList.remove('open');
-  pintarQuien(); selects(); render(true);
-  toast('Listo, tus cambios se guardan como ' + limpio);
+document.getElementById('quien-btn').onclick = ()=>{ cerrarMenu(); abrirCuenta(); };
+document.getElementById('cta-form').addEventListener('submit', async e=>{
+  e.preventDefault();
+  const msg = document.getElementById('cta-msg');
+  const a = document.getElementById('cta-actual').value, n = document.getElementById('cta-nueva').value, n2 = document.getElementById('cta-nueva2').value;
+  if(!a || !n) return msg.textContent = 'Completá los tres campos.';
+  if(n !== n2) return msg.textContent = 'Las dos contraseñas nuevas no coinciden.';
+  try{
+    await window.sync.cambiarClave(a, n);
+    document.getElementById('modal-cuenta').classList.remove('open');
+    toast('Contraseña cambiada. Se cerraron tus sesiones en otros dispositivos.');
+  }catch(err){ msg.textContent = err.message; }
+});
+async function salir(){
+  await window.sync.salir();
+  location.replace(location.pathname);
 }
-document.getElementById('quien-ok').onclick = ()=>guardarNombre(document.getElementById('quien-in').value);
-document.getElementById('quien-in').addEventListener('keydown', e=>{ if(e.key==='Enter') guardarNombre(e.target.value); });
-document.getElementById('quien-eq').addEventListener('click', e=>{ const b = e.target.closest('[data-soy]'); if(b) guardarNombre(b.dataset.soy); });
+document.getElementById('cta-salir').onclick = salir;
+document.getElementById('gate-salir').onclick = salir;
+
+/* ---------- usuarios (solo administradores) ---------- */
+let USUARIOS = null;
+async function cargarUsuarios(){
+  try{ USUARIOS = (await window.sync.usuarios()).usuarios; }
+  catch(e){ USUARIOS = []; toast(e.message); }
+  if(vista==='equipo') pintarUsuarios();
+}
+function pintarUsuarios(){
+  const box = document.getElementById('equipo-box');
+  if(!USUARIOS){ box.innerHTML = '<div class="card">Cargando…</div>'; cargarUsuarios(); return; }
+  const mio = (window.sync.sesion||{}).usuario;
+  const lista = USUARIOS.slice().sort((a,b)=>(b.activo-a.activo) || a.nombre.localeCompare(b.nombre));
+  box.innerHTML = `<div class="usr-top"><p class="help">Cada persona entra con su propio usuario. Desactivar o resetear la contraseña le cierra la sesión en todos sus dispositivos en menos de un minuto.</p><button class="btn primary" id="usr-nuevo">+ Nuevo usuario</button></div>
+  <div class="card usr-list">${lista.map(u=>`
+    <div class="usr${u.activo?'':' off'}">
+      <span class="av">${esc(iniciales(u.nombre))}</span>
+      <div class="usr-t"><b>${esc(u.nombre)}${u.usuario===mio?' <small>(vos)</small>':''}</b><small>${esc(u.usuario)} · ${u.rol==='admin'?'Administrador':'Vendedor'}${!u.activo?' · <span class="bad">Desactivado</span>':u.cambiar?' · <span class="warn">Falta que entre y cambie la contraseña</span>':''}</small></div>
+      <div class="usr-acc">
+        ${u.activo?`<button class="btn sm" data-usr-reset="${esc(u.usuario)}">Resetear contraseña</button>
+        ${u.usuario!==mio?`<button class="btn sm" data-usr-rol="${esc(u.usuario)}" data-rol="${u.rol==='admin'?'vendedor':'admin'}">${u.rol==='admin'?'Pasar a vendedor':'Hacer admin'}</button>`:''}`:''}
+        ${u.usuario!==mio?`<button class="btn sm${u.activo?' peligro':''}" data-usr-activo="${esc(u.usuario)}" data-v="${u.activo?'0':'1'}">${u.activo?'Desactivar':'Reactivar'}</button>`:''}
+      </div>
+    </div>`).join('')}</div>`;
+}
+function mostrarClave(titulo, texto, clave){
+  document.getElementById('mc-h').textContent = titulo;
+  document.getElementById('mc-p').textContent = texto;
+  document.getElementById('mc-clave').textContent = clave;
+  document.getElementById('modal-clave').classList.add('open');
+}
+document.getElementById('mc-copiar').onclick = async ()=>{
+  try{ await navigator.clipboard.writeText(document.getElementById('mc-clave').textContent); toast('Copiada'); }catch(e){ toast('Seleccionala y copiala a mano'); }
+};
+document.getElementById('equipo-box').addEventListener('click', async e=>{
+  const b = e.target.closest('button'); if(!b) return;
+  if(b.id==='usr-nuevo'){
+    ['nu-nombre','nu-user'].forEach(id=>document.getElementById(id).value='');
+    document.getElementById('nu-rol').value = 'vendedor';
+    document.getElementById('nu-msg').textContent = '';
+    document.getElementById('modal-usuario').classList.add('open');
+    setTimeout(()=>document.getElementById('nu-nombre').focus(), 30);
+    return;
+  }
+  const u = (USUARIOS||[]).find(x=>x.usuario===(b.dataset.usrReset||b.dataset.usrRol||b.dataset.usrActivo));
+  if(!u) return;
+  try{
+    if(b.dataset.usrReset){
+      if(!confirm('¿Resetear la contraseña de '+u.nombre+'?\n\nSe le cierra la sesión y va a tener que entrar con una contraseña temporal nueva.')) return;
+      const r = await window.sync.usuarios({op:'reset', usuario:u.usuario});
+      mostrarClave('Nueva contraseña de '+u.nombre, 'Usuario: '+u.usuario, r.clave);
+    } else if(b.dataset.usrRol){
+      await window.sync.usuarios({op:'rol', usuario:u.usuario, rol:b.dataset.rol});
+      toast(u.nombre+' ahora es '+(b.dataset.rol==='admin'?'administrador':'vendedor'));
+    } else if(b.dataset.usrActivo){
+      const activo = b.dataset.v==='1';
+      if(!activo && !confirm('¿Desactivar a '+u.nombre+'?\n\nNo va a poder entrar más y se le cierra la sesión. Sus prospectos y notas quedan como están.')) return;
+      await window.sync.usuarios({op:'activo', usuario:u.usuario, activo});
+      toast(u.nombre+(activo?' puede volver a entrar':' ya no puede entrar'));
+    }
+  }catch(err){ return toast(err.message); }
+  USUARIOS = null; pintarUsuarios();
+});
+document.getElementById('nu-form').addEventListener('submit', async e=>{
+  e.preventDefault();
+  const msg = document.getElementById('nu-msg');
+  const nombre = document.getElementById('nu-nombre').value.trim();
+  const usuario = document.getElementById('nu-user').value.trim().toLowerCase();
+  const rol = document.getElementById('nu-rol').value;
+  if(!nombre || !usuario) return msg.textContent = 'Completá nombre y usuario.';
+  try{
+    const r = await window.sync.usuarios({op:'crear', nombre, usuario, rol});
+    document.getElementById('modal-usuario').classList.remove('open');
+    mostrarClave('Usuario creado: '+nombre, 'Usuario: '+usuario+' · Entra en '+location.origin, r.clave);
+    USUARIOS = null; pintarUsuarios();
+  }catch(err){ msg.textContent = err.message; }
+});
+// Sugerimos un usuario a partir del nombre: "Ana Gómez" -> "ana.gomez".
+document.getElementById('nu-nombre').addEventListener('input', e=>{
+  const u = document.getElementById('nu-user');
+  if(u.dataset.tocado) return;
+  u.value = e.target.value.normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase().trim().split(/\s+/).slice(0,2).join('.').replace(/[^a-z0-9.]/g,'');
+});
+document.getElementById('nu-user').addEventListener('input', e=>{ e.target.dataset.tocado = e.target.value ? '1' : ''; });
 
 function pintarEstadoSync(e){
   const el = document.getElementById('sync');
@@ -1052,42 +1153,88 @@ function mostrarError(msg){
     '<button class="btn primary block" onclick="location.reload()">Reintentar</button>';
 }
 
-function mostrarLogin(mensaje){
-  const g = document.getElementById('gate');
+/* ---------- pantalla de ingreso ----------
+   Tres modos: login (normal), setup (todavía no hay usuarios: el primero se
+   crea como administrador probando que conoce la contraseña vieja del
+   equipo) y cambiar (entró con una contraseña temporal). */
+let modoGate = 'login';
+const GATE = {
+  login:   {h:'CRM Nexus', p:'Entrá con tu usuario y contraseña.', btn:'Entrar'},
+  setup:   {h:'Crear el primer administrador', p:'El CRM pasa a tener un usuario por persona. Para empezar, creá el tuyo: probá que tenés acceso con la contraseña que usaba todo el equipo y elegí tu usuario y una contraseña nueva, solo tuya.', btn:'Crear y entrar'},
+  cambiar: {h:'Elegí tu contraseña', p:'Entraste con una contraseña temporal. Elegí una nueva, solo tuya (mínimo 8 caracteres).', btn:'Guardar y entrar'},
+};
+function mostrarLogin(modo, mensaje){
+  modoGate = modo || 'login';
+  const g = document.getElementById('gate'), c = GATE[modoGate];
   g.hidden = false;
+  document.getElementById('gate-h').textContent = c.h;
+  document.getElementById('gate-p').textContent = c.p;
+  document.getElementById('gate-btn').textContent = c.btn;
   document.getElementById('gate-msg').textContent = mensaje || '';
-  const i = document.getElementById('gate-pass');
-  i.value = ''; i.focus();
+  document.getElementById('gate-salir').hidden = modoGate !== 'cambiar';
+  const pass = document.getElementById('gate-pass');
+  pass.placeholder = modoGate==='login' ? 'Contraseña' : 'Contraseña nueva';
+  pass.autocomplete = modoGate==='login' ? 'current-password' : 'new-password';
+  let primero = null;
+  document.querySelectorAll('#gate-form [data-modo]').forEach(i=>{
+    const ver = i.dataset.modo.split(' ').includes(modoGate);
+    i.hidden = !ver; if(i.type==='password') i.value = '';
+    if(ver && !primero && !i.value) primero = i;
+  });
+  (primero || pass).focus();
 }
-
-async function intentarEntrar(){
-  const pass = document.getElementById('gate-pass').value;
-  if(!pass) return;
+document.getElementById('gate-form').addEventListener('submit', async e=>{
+  e.preventDefault();
+  const v = id => document.getElementById(id).value;
+  const msg = document.getElementById('gate-msg');
   const btn = document.getElementById('gate-btn');
+  msg.textContent = '';
+  if(modoGate!=='login' && v('gate-pass') !== v('gate-pass2')) return msg.textContent = 'Las dos contraseñas no coinciden.';
   btn.disabled = true; btn.textContent = 'Verificando…';
-  const ok = await window.sync.probarPass(pass);
-  btn.disabled = false; btn.textContent = 'Entrar';
-  if(!ok) return mostrarLogin('Contraseña incorrecta.');
-  document.getElementById('gate').hidden = true;
-  arrancar();
-}
-document.getElementById('gate-btn').onclick = intentarEntrar;
-document.getElementById('gate-pass').addEventListener('keydown', e=>{ if(e.key==='Enter') intentarEntrar(); });
-document.getElementById('quien-btn').onclick = ()=>{ cerrarMenu(); pedirNombre(); };
+  try{
+    let r;
+    if(modoGate==='login'){
+      if(!v('gate-user') || !v('gate-pass')) throw new Error('Completá usuario y contraseña.');
+      r = await window.sync.entrar(v('gate-user'), v('gate-pass'));
+    } else if(modoGate==='setup'){
+      r = await window.sync.configurar({claveEquipo:v('gate-claveq'), nombre:v('gate-nombre'), usuario:v('gate-user'), clave:v('gate-pass')});
+    } else {
+      r = await window.sync.cambiarClave(v('gate-actual'), v('gate-pass'));
+    }
+    if(r.sesion && r.sesion.cambiar) return mostrarLogin('cambiar');
+    document.querySelectorAll('#gate-form input').forEach(i=>{ if(i.type==='password') i.value=''; });
+    document.getElementById('gate').hidden = true;
+    arrancar();
+  }catch(err){
+    msg.textContent = err.message;
+  }finally{
+    btn.disabled = false; btn.textContent = GATE[modoGate].btn;
+  }
+});
 
 /* ---------- arranque ---------- */
 let arrancado = false;
+let refresco = null;
 async function arrancar(){
   if(arrancado) return;
   arrancado = true;
   window.sync.onEstado = pintarEstadoSync;
   window.sync.onError = m => toast(m);
+  // Sesión vencida, contraseña reseteada o usuario desactivado: volvemos al
+  // ingreso y descartamos los datos de la pantalla.
+  window.sync.onSesionVencida = err => {
+    if(!arrancado) return;
+    arrancado = false; clearInterval(refresco);
+    LEADS = []; PORID = {}; DB = {};
+    document.getElementById('drawer').innerHTML = '';
+    mostrarLogin(err.codigo==='cambiar' ? 'cambiar' : 'login', err.codigo==='cambiar' ? '' : 'Tu sesión terminó. Entrá de nuevo.');
+  };
   try{
     await loadLeads();
     await load();
   }catch(e){
     arrancado = false;
-    if(e && e.auth) return mostrarLogin('Se cerró la sesión, entrá de nuevo.');
+    if(e && e.auth) return;
     // Un fallo acá deja la app sin datos: conviene mostrarlo en grande. El
     // caso típico es que la service account siga como Lector.
     return mostrarError(e.message);
@@ -1095,16 +1242,15 @@ async function arrancar(){
   pintarQuien();
   // Se puede entrar directo a una vista con el link (#embudo, #nucleo...).
   const h = (location.hash||'').slice(1);
-  vista = VISTAS[h] ? h : 'hoy';
+  vista = VISTAS[h] && !(VISTAS[h].admin && !window.sync.esAdmin) ? h : 'hoy';
   selects(); render(true);
-  if(!window.sync.quien) pedirNombre();
-  setInterval(refrescar, 25000);
-  document.addEventListener('visibilitychange', ()=>{ if(!document.hidden) refrescar(); });
+  refresco = setInterval(refrescar, 25000);
 }
+document.addEventListener('visibilitychange', ()=>{ if(!document.hidden && arrancado) refrescar(); });
 
 (async ()=>{
-  // Si el sitio no tiene contraseña configurada, no mostramos login.
-  if(!await window.sync.necesitaPass()) return arrancar();
-  if(window.sync.pass && await window.sync.probarPass(window.sync.pass)) return arrancar();
-  mostrarLogin(window.sync.pass ? 'La contraseña guardada ya no sirve.' : '');
+  const r = await window.sync.verSesion().catch(e=>({error:e.message}));
+  if(r.sesion) return r.sesion.cambiar ? mostrarLogin('cambiar') : arrancar();
+  if(r.error) return mostrarError(r.error);
+  mostrarLogin(r.setup ? 'setup' : 'login');
 })();

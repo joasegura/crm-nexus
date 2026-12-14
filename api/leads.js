@@ -1,7 +1,7 @@
 /* Lista de prospectos. Solo lectura: la base de clientes se edita en la
    planilla, nunca desde el sitio. El estado de gestión (contactado, notas,
    fechas) va por /api/state, que es lo único que el equipo escribe. */
-const L = require('./_lib.js');
+const A = require('./_auth.js');
 const { obtenerLeads } = require('./_leads.js');
 
 /* La cabecera X-Leads-Source dice de dónde salieron los datos:
@@ -12,10 +12,8 @@ const { obtenerLeads } = require('./_leads.js');
 module.exports = async (req, res) => {
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
 
-  if (!L.autorizado(req, res)) return;
-
-  // Le avisamos al front si el sitio está sin contraseña, para que lo muestre.
-  res.setHeader('X-Leads-Protegido', L.passwordConfigurada() ? 'si' : 'no');
+  res.setHeader('Cache-Control', 'no-store');
+  if (!(await A.requerirSesion(req, res))) return;
 
   const r = await obtenerLeads();
   res.setHeader('X-Leads-Source', r.fuente);

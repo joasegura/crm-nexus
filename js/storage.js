@@ -7,16 +7,12 @@
    equipo: la contraseña (para no pedirla en cada visita) y el nombre de quien
    está usando la app. */
 (function () {
-  const K_PASS = 'crm-nexus-pass';
-  const K_QUIEN = 'crm-nexus-quien';
+  // Restos de la versión con contraseña compartida: se borran del navegador.
+  try { localStorage.removeItem('crm-nexus-pass'); localStorage.removeItem('crm-nexus-quien'); } catch (e) { /* modo privado */ }
 
   // Al escribir notas no mandamos una petición por tecla: esperamos a que la
   // persona deje de escribir. Google limita ~60 escrituras por minuto.
   const ESPERA_MS = 900;
-
-  function lee(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
-  function escribe(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* modo privado */ } }
-  function borra(k) { try { localStorage.removeItem(k); } catch (e) { /* ídem */ } }
 
   const pendientes = new Map();   // id -> rec por guardar
   const eventosPend = new Map();  // id -> [eventos de historial] por mandar
@@ -27,56 +23,67 @@
     quienes: [],
     actividad: [],
 
-    get pass() { return lee(K_PASS) || ''; },
-    set pass(v) { v ? escribe(K_PASS, v) : borra(K_PASS); },
-
-    get quien() { return lee(K_QUIEN) || ''; },
-    set quien(v) { v ? escribe(K_QUIEN, v) : borra(K_QUIEN); },
+    // Quién está usando la app: viene de la sesión del servidor (cookie
+    // HttpOnly que el JavaScript no puede leer), no de lo que se escriba acá.
+    sesion: null,
+    get quien() { return (this.sesion && this.sesion.nombre) || ''; },
+    get esAdmin() { return !!this.sesion && this.sesion.rol === 'admin'; },
 
     // Los sobrescribe app.js para reflejar el estado en pantalla.
     onEstado: function () {},
     onError: function () {},
     onCambioRemoto: function () {},
-
-    cabeceras() {
-      const h = { 'Content-Type': 'application/json' };
-      if (this.pass) h['X-CRM-Auth'] = this.pass;
-      return h;
-    },
+    onSesionVencida: function () {},
 
     async pedir(url, opts) {
-      const res = await fetch(url, Object.assign({ headers: this.cabeceras() }, opts || {}));
-      if (res.status === 401) {
-        const err = new Error('auth');
-        err.auth = true;
-        throw err;
+      const o = Object.assign({ credentials: 'same-origin' }, opts || {});
+      o.headers = Object.assign({ 'Content-Type': 'application/json' }, o.headers || {});
+      const res = await fetch(url, o);
+      if (res.status === 401 || (res.status === 403 && url !== '/api/auth')) {
+        const d = await res.clone().json().catch(() => ({}));
+        if (res.status === 401 || d.error === 'cambiar') {
+          const err = new Error(d.mensaje || 'auth');
+          err.auth = true; err.codigo = d.error;
+          this.onSesionVencida(err);
+          throw err;
+        }
       }
       return res;
     },
 
-    /* ¿El backend exige contraseña? Si CRM_PASSWORD no está configurada en
-       Vercel, el sitio es abierto y no tiene sentido mostrar el login. */
-    async necesitaPass() {
-      try {
-        const res = await fetch('/api/state');
-        return res.status === 401;
-      } catch (e) {
-        return true; // ante la duda, pedimos
-      }
+    /* ---------- sesión ---------- */
+    async verSesion() {
+      const res = await fetch('/api/auth', { credentials: 'same-origin' });
+      const d = await res.json().catch(() => ({}));
+      if (res.ok) { this.sesion = d.sesion; return { sesion: d.sesion }; }
+      this.sesion = null;
+      return { setup: !!d.setup, error: res.status === 401 ? '' : (d.mensaje || 'No se pudo verificar el ingreso.') };
+    },
+    async auth(cuerpo) {
+      const res = await fetch('/api/auth', {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cuerpo),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(d.mensaje || 'No se pudo completar.');
+      if (d.sesion) this.sesion = d.sesion;
+      return d;
+    },
+    entrar(usuario, clave) { return this.auth({ op: 'login', usuario, clave }); },
+    configurar(datos) { return this.auth(Object.assign({ op: 'setup' }, datos)); },
+    cambiarClave(actual, nueva) { return this.auth({ op: 'cambiar', actual, nueva }); },
+    async salir() {
+      await this.vaciarTodo().catch(() => {});
+      await this.auth({ op: 'logout' }).catch(() => {});
+      this.sesion = null;
     },
 
-    /* Prueba la contraseña contra el backend sin traer todos los datos. */
-    async probarPass(pass) {
-      const anterior = this.pass;
-      this.pass = pass;
-      try {
-        const res = await fetch('/api/state', { headers: this.cabeceras() });
-        if (res.status === 401) { this.pass = anterior; return false; }
-        return true;
-      } catch (e) {
-        this.pass = anterior;
-        return false;
-      }
+    /* ---------- equipo (solo administradores) ---------- */
+    async usuarios(cuerpo) {
+      const res = await this.pedir('/api/usuarios', cuerpo ? { method: 'POST', body: JSON.stringify(cuerpo) } : {});
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(d.mensaje || 'No se pudo completar.');
+      return d;
     },
 
     async leads() {

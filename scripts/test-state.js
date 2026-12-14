@@ -20,14 +20,33 @@ function igual(a, b, msg) {
   ok(A === B, msg + (A === B ? '' : '\n         esperado: ' + B + '\n         obtenido: ' + A));
 }
 
-const { crearPlanilla, cargarConPlanilla } = require('./_fake-sheet.js');
+const fake = require('./_fake-sheet.js');
+const { cargarConPlanilla } = fake;
+
+/* Todas las planillas de prueba traen un equipo con usuarios: los endpoints
+   de datos exigen sesión. La sesión se firma igual que en producción. */
+const CLAVE_FALSA = 'scrypt$c2Fs$aGFzaA==';
+const EQUIPO = { 'Ana': ['ana', 'admin'], 'Sofía': ['sofia', 'vendedor'], 'Bruno': ['bruno', 'vendedor'] };
+const SEMILLA = [['Usuario', 'Nombre', 'Rol', 'Clave', 'Activo', 'Cambiar', 'Creado', 'Quien']]
+  .concat(Object.entries(EQUIPO).map(([n, [u, rol]]) => [u, n, rol, CLAVE_FALSA, 'si', 'no', '', '']));
+function crearPlanilla(hojas) { return fake.crearPlanilla(Object.assign({ Usuarios: SEMILLA.map(f => f.slice()) }, hojas)); }
+let AUTH = null;
+function cookieDe(usuario, clave, exp) {
+  if (!AUTH) AUTH = cargarConPlanilla(fake.crearPlanilla({}), '_auth.js');
+  return 'crm_sesion=' + AUTH.firmar({ u: usuario, v: AUTH.huella(clave || CLAVE_FALSA), exp: exp || Date.now() + 3600000 });
+}
 function cargarHandler(planilla) { return cargarConPlanilla(planilla, 'state.js'); }
 function cargarAgente(planilla) { return cargarConPlanilla(planilla, 'agent.js'); }
 
-function llamar(handler, { method = 'GET', body = null, pass = null, agente = null, query = {} } = {}) {
+/* Por defecto la petición va con la sesión de quien diga body.quien (o Ana).
+   cookie: '' -> sin sesión; cookie: '...' -> esa cookie tal cual. */
+function llamar(handler, { method = 'GET', body = null, cookie = null, agente = null, query = {}, ip = '1.1.1.1' } = {}) {
   return new Promise(resolve => {
-    const req = { method, headers: {}, body, query };
-    if (pass !== null) req.headers['x-crm-auth'] = pass;
+    const req = { method, headers: { 'x-forwarded-for': ip }, body, query };
+    if (cookie === null) {
+      const quien = (body && body.quien) || 'Ana';
+      if (EQUIPO[quien]) req.headers.cookie = cookieDe(EQUIPO[quien][0]);
+    } else if (cookie) req.headers.cookie = cookie;
     if (agente !== null) req.headers['x-agent-key'] = agente;
     const res = {
       _code: 0, _json: null, _headers: {},
@@ -121,16 +140,92 @@ function llamar(handler, { method = 'GET', body = null, pass = null, agente = nu
     ok(r.body.tpl && r.body.tpl.corto.txt === 'Hola {nombre}', 'la plantilla vuelve al releer');
   }
 
-  console.log('\n== Contraseña compartida ==');
+  console.log('\n== Sesiones: sin usuario no hay datos ==');
   {
-    process.env.CRM_PASSWORD = 'secreta123';
     const p = crearPlanilla({ 'Hoja 1': [['ID']], Gestion: [['ID']], Config: [['Clave']] });
     const h = cargarHandler(p);
-    ok((await llamar(h, { pass: null })).code === 401, 'sin contraseña -> 401');
-    ok((await llamar(h, { pass: 'otra' })).code === 401, 'contraseña incorrecta -> 401');
-    ok((await llamar(h, { pass: 'secreta123' })).code === 200, 'contraseña correcta -> 200');
-    ok((await llamar(h, { method: 'POST', pass: 'mala', body: { op: 'lead', id: 'X', rec: {} } })).code === 401,
-      'no se puede escribir sin la contraseña');
+    const hl = cargarConPlanilla(p, 'leads.js');
+    ok((await llamar(h, { cookie: '' })).code === 401, 'estado sin sesión -> 401');
+    ok((await llamar(hl, { cookie: '' })).code === 401, 'prospectos sin sesión -> 401');
+    process.env.CRM_PASSWORD = 'secreta123';
+    const viejo = await new Promise(r => { const res = { setHeader() {}, status(c) { this.c = c; return this; }, json() { r(this.c); } }; hl({ method: 'GET', headers: { 'x-crm-auth': 'secreta123' } }, res); });
+    ok(viejo === 401, 'la contraseña compartida vieja ya no da acceso a los datos');
+    delete process.env.CRM_PASSWORD;
+    const c = cookieDe('ana');
+    ok((await llamar(h, { cookie: c.slice(0, -3) + 'xyz' })).code === 401, 'cookie adulterada -> 401');
+    ok((await llamar(h, { cookie: cookieDe('ana', null, Date.now() - 1000) })).code === 401, 'sesión vencida -> 401');
+    ok((await llamar(h, { cookie: cookieDe('nadie') })).code === 401, 'usuario inexistente -> 401');
+    ok((await llamar(h, { cookie: cookieDe('ana', 'scrypt$otra$clave') })).code === 401, 'si la contraseña cambió, la sesión vieja muere');
+    ok((await llamar(h)).code === 200, 'con sesión válida -> 200');
+    await llamar(h, { method: 'POST', cookie: cookieDe('sofia'), body: { op: 'lead', id: 'C1', rec: { e: 'cont' }, quien: 'Bruno' } });
+    ok(p.hojas.Gestion[1][6] === 'Sofía', 'firma con el usuario de la sesión, no con el nombre que mande el navegador');
+    ok((await llamar(h, { method: 'POST', body: { op: 'bulk', quien: 'Sofía', db: { C1: { e: 'nuevo' } } } })).code === 403, 'un vendedor no puede importar');
+    ok((await llamar(h, { method: 'POST', body: { op: 'tpl', quien: 'Bruno', tpl: {} } })).code === 403, 'un vendedor no puede cambiar los mensajes del equipo');
+    p.hojas.Usuarios[2][4] = 'no';
+    const h2 = cargarHandler(p);
+    ok((await llamar(h2, { cookie: cookieDe('sofia') })).code === 401, 'un usuario desactivado pierde el acceso');
+    p.hojas.Usuarios[3][5] = 'si';
+    const h3 = cargarHandler(p);
+    const r = await llamar(h3, { cookie: cookieDe('bruno') });
+    ok(r.code === 403 && r.body.error === 'cambiar', 'con contraseña temporal no ve datos hasta cambiarla');
+  }
+
+  console.log('\n== Ingreso, primer administrador y usuarios ==');
+  {
+    process.env.CRM_PASSWORD = 'clave-vieja-equipo';
+    const p = fake.crearPlanilla({ 'Hoja 1': [['ID']] });
+    const auth = cargarConPlanilla(p, 'auth.js');
+    const g = await llamar(auth, { cookie: '' });
+    ok(g.code === 401 && g.body.setup === true, 'sin usuarios, pide crear el primer administrador');
+    const mal = await llamar(auth, { method: 'POST', cookie: '', body: { op: 'setup', claveEquipo: 'otra', usuario: 'joaquin', nombre: 'Joaquin', clave: 'MiClave2026!' } });
+    ok(mal.code === 401, 'crear el admin exige la contraseña vieja del equipo');
+    const corta = await llamar(auth, { method: 'POST', cookie: '', body: { op: 'setup', claveEquipo: 'clave-vieja-equipo', usuario: 'joaquin', nombre: 'Joaquin', clave: 'corta' } });
+    ok(corta.code === 400, 'rechaza contraseñas cortas');
+    const s1 = await llamar(auth, { method: 'POST', cookie: '', body: { op: 'setup', claveEquipo: 'clave-vieja-equipo', usuario: 'Joaquin', nombre: 'Joaquin', clave: 'MiClave2026!' } });
+    ok(s1.code === 201 && s1.body.sesion.rol === 'admin' && s1.body.sesion.usuario === 'joaquin', 'crea el primer administrador');
+    const fila = p.hojas.Usuarios[1];
+    ok(fila[3].startsWith('scrypt$') && !fila.join('|').includes('MiClave2026!'), 'la contraseña se guarda con hash, nunca en texto');
+    const ck = String(s1.headers['set-cookie']);
+    ok(/HttpOnly/.test(ck) && /Secure/.test(ck) && /SameSite=Strict/.test(ck), 'cookie HttpOnly, Secure y SameSite=Strict');
+    const s2 = await llamar(auth, { method: 'POST', cookie: '', body: { op: 'setup', claveEquipo: 'clave-vieja-equipo', usuario: 'intruso', nombre: 'X', clave: 'OtraClave2026!' } });
+    ok(s2.code === 409, 'con usuarios creados, nadie más puede usar la configuración inicial');
+    const cookie = ck.split(';')[0];
+    const yo = await llamar(auth, { cookie });
+    ok(yo.code === 200 && yo.body.sesion.nombre === 'Joaquin', 'la cookie identifica a la persona');
+
+    const usr = cargarConPlanilla(p, 'usuarios.js');
+    const nu = await llamar(usr, { method: 'POST', cookie, body: { op: 'crear', usuario: 'ana.gomez', nombre: 'Ana Gómez', rol: 'vendedor' } });
+    ok(nu.code === 201 && nu.body.clave.length === 12, 'el admin crea un usuario y recibe una contraseña temporal');
+    const auth2 = cargarConPlanilla(p, 'auth.js');
+    const la = await llamar(auth2, { method: 'POST', cookie: '', body: { op: 'login', usuario: 'ANA.GOMEZ', clave: nu.body.clave } });
+    ok(la.code === 200 && la.body.sesion.cambiar === true, 'entra con la temporal y se le pide cambiarla');
+    const ckAna = String(la.headers['set-cookie']).split(';')[0];
+    ok((await llamar(cargarConPlanilla(p, 'state.js'), { cookie: ckAna })).code === 403, 'con la temporal todavía no ve datos');
+    const cb = await llamar(auth2, { method: 'POST', cookie: ckAna, body: { op: 'cambiar', actual: nu.body.clave, nueva: 'AnaPropia2026' } });
+    ok(cb.code === 200 && cb.body.sesion.cambiar === false, 'cambia la contraseña');
+    const ckAna2 = String(cb.headers['set-cookie']).split(';')[0];
+    ok((await llamar(cargarConPlanilla(p, 'state.js'), { cookie: ckAna2 })).code === 200, 'con la propia ya ve los datos');
+    ok((await llamar(cargarConPlanilla(p, 'state.js'), { cookie: ckAna })).code === 401, 'la sesión con la temporal quedó cerrada');
+    ok((await llamar(cargarConPlanilla(p, 'usuarios.js'), { cookie: ckAna2 })).code === 403, 'un vendedor no puede administrar usuarios');
+
+    // Fuerza bruta: 6 fallos bloquean al usuario aunque después acierte.
+    const auth3 = cargarConPlanilla(p, 'auth.js');
+    for (let i = 0; i < 6; i++) await llamar(auth3, { method: 'POST', cookie: '', ip: '9.9.9.' + i, body: { op: 'login', usuario: 'ana.gomez', clave: 'mala' + i } });
+    const bl = await llamar(auth3, { method: 'POST', cookie: '', ip: '8.8.8.8', body: { op: 'login', usuario: 'ana.gomez', clave: 'AnaPropia2026' } });
+    ok(bl.code === 429, 'después de 6 intentos fallidos el usuario queda bloqueado 15 minutos');
+    const ot = await llamar(auth3, { method: 'POST', cookie: '', body: { op: 'login', usuario: 'nadie', clave: 'x' } });
+    ok(ot.code === 401 && ot.body.mensaje === 'Usuario o contraseña incorrectos.', 'no revela si el usuario existe');
+
+    const usr2 = cargarConPlanilla(p, 'usuarios.js');
+    ok((await llamar(usr2, { method: 'POST', cookie, body: { op: 'activo', usuario: 'joaquin', activo: false } })).code === 400, 'no se puede desactivar a uno mismo');
+    ok((await llamar(usr2, { method: 'POST', cookie, body: { op: 'rol', usuario: 'joaquin', rol: 'vendedor' } })).code === 400, 'siempre queda al menos un administrador');
+    ok((await llamar(usr2, { method: 'POST', cookie, body: { op: 'activo', usuario: 'ana.gomez', activo: false } })).code === 200, 'el admin desactiva a un usuario');
+    ok((await llamar(cargarConPlanilla(p, 'state.js'), { cookie: ckAna2 })).code === 401, 'y pierde el acceso en el acto');
+    const rs = await llamar(usr2, { method: 'POST', cookie, body: { op: 'reset', usuario: 'ana.gomez' } });
+    ok(rs.code === 200 && rs.body.clave && p.hojas.Usuarios.find(f => f[0] === 'ana.gomez')[5] === 'si', 'resetear da otra temporal y obliga a cambiarla');
+    ok(p.hojas.Actividad && p.hojas.Actividad.some(f => f.join('|').includes('Desactivado')), 'las altas, bajas y resets quedan en Actividad');
+    const lo = await llamar(auth3, { method: 'POST', cookie, body: { op: 'logout' } });
+    ok(/Max-Age=0/.test(String(lo.headers['set-cookie'])), 'cerrar sesión borra la cookie');
     delete process.env.CRM_PASSWORD;
   }
 

@@ -10,6 +10,7 @@
    distintos no se pisan. Sobre el MISMO lead, gana el último que guarda; por
    eso cada fila registra quién y cuándo. */
 const L = require('./_lib.js');
+const A = require('./_auth.js');
 
 // Columnas: ID, Estado, Notas, Escrito, Volver, Plantilla, Quien, Cuando,
 //           Asignado, Rubro, Onboarding, Motivo
@@ -132,7 +133,8 @@ module.exports = async (req, res) => {
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.setHeader('Cache-Control', 'no-store');
 
-  if (!L.autorizado(req, res)) return;
+  const yo = await A.requerirSesion(req, res);
+  if (!yo) return;
 
   if (!L.SHEET_ID) {
     return res.status(503).json({
@@ -159,7 +161,11 @@ module.exports = async (req, res) => {
       if (!body || !body.op) {
         return res.status(400).json({ error: 'body', mensaje: 'Falta "op" en el cuerpo.' });
       }
-      const quien = String(body.quien || '').slice(0, 60);
+      // Firma con la identidad de la sesión, no con lo que diga el navegador.
+      const quien = yo.nombre;
+      if ((body.op === 'bulk' || body.op === 'tpl') && yo.rol !== 'admin') {
+        return res.status(403).json({ error: 'admin', mensaje: 'Solo un administrador puede hacer esto.' });
+      }
 
       if (body.op === 'lead') {
         if (!body.id) return res.status(400).json({ error: 'body', mensaje: 'Falta "id".' });
